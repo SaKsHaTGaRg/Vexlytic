@@ -18,6 +18,26 @@ const INVOICE_STATUS_OPTIONS = ["Draft", "Sent", "Paid", "Overdue"];
 const DEFAULT_BILL_TO_TEXT =
   "Customer Name : \nContact Person : \nGSTIN / Tax ID : \nBilling Address : ";
 
+function normalizeSearchToken(rawQuery) {
+  const trimmed = String(rawQuery || "").trim().toLowerCase();
+  if (!trimmed) return "";
+  const withoutQuery = trimmed.split("?")[0];
+
+  const igMatch = withoutQuery.match(/instagram\.com\/(?:_u\/)?([^/?#]+)/i);
+  if (igMatch) {
+    return igMatch[1].replace(/^@/, "").trim().toLowerCase();
+  }
+
+  const ytMatch = withoutQuery.match(
+    /youtube\.com\/(?:@|c\/|channel\/|user\/)?([^/?#]+)/i
+  );
+  if (ytMatch) {
+    return ytMatch[1].replace(/^@/, "").trim().toLowerCase();
+  }
+
+  return trimmed.replace(/^@/, "").trim();
+}
+
 function resolveCreatorHref(creatorUrl, creatorName) {
   const rawUrl = String(creatorUrl || "").trim();
   if (rawUrl) {
@@ -118,6 +138,13 @@ function formatContactDisplay(creator) {
   if (creator?.email) parts.push(creator.email);
   if (creator?.phone) parts.push(creator.phone);
   return parts.join(" | ");
+}
+
+function arraysEqual(a = [], b = []) {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((val, idx) => val === sortedB[idx]);
 }
 
 function MultiSelectDropdown({
@@ -315,6 +342,7 @@ export default function App() {
   const [forceRefresh, setForceRefresh] = useState(false);
   const [submittingCreator, setSubmittingCreator] = useState(false);
   const [refreshingStale, setRefreshingStale] = useState(false);
+  const [creatorsPageSearch, setCreatorsPageSearch] = useState("");
 
   const [creators, setCreators] = useState([]);
   const [loadingCreators, setLoadingCreators] = useState(false);
@@ -376,6 +404,8 @@ export default function App() {
 
   const [banner, setBanner] = useState(null);
   const [editingCreator, setEditingCreator] = useState(null);
+  const [editUsername, setEditUsername] = useState("");
+  const [editProfileUrl, setEditProfileUrl] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editCategories, setEditCategories] = useState([]);
@@ -1322,6 +1352,11 @@ export default function App() {
 
   function openEditModal(creator) {
     setEditingCreator(creator);
+    setEditUsername(creator.username || "");
+    setEditProfileUrl(
+      creator.profileUrl ||
+        (creator.username ? `https://www.instagram.com/${creator.username}/` : "")
+    );
     setEditEmail(creator.email || "");
     setEditPhone(creator.phone || "");
     setEditCategories(creator.categories || []);
@@ -1330,14 +1365,87 @@ export default function App() {
     setEditRegions(creator.regions || []);
   }
 
+  function handleEditUsernameChange(nextVal) {
+    const prevClean = (editingCreator?.username || "").trim().toLowerCase();
+    const prevDefaultUrl = prevClean
+      ? `https://www.instagram.com/${prevClean}/`
+      : "";
+    const currentDefaultUrl = editUsername.trim()
+      ? `https://www.instagram.com/${editUsername
+          .trim()
+          .replace(/^@/, "")
+          .toLowerCase()}/`
+      : "";
+
+    setEditUsername(nextVal);
+
+    const trimmedUrl = editProfileUrl.trim();
+    if (
+      !trimmedUrl ||
+      trimmedUrl === prevDefaultUrl ||
+      trimmedUrl === currentDefaultUrl
+    ) {
+      const cleanNext = nextVal.trim().replace(/^@/, "").toLowerCase();
+      setEditProfileUrl(
+        cleanNext ? `https://www.instagram.com/${cleanNext}/` : ""
+      );
+    }
+  }
+
   async function handleSaveEdit(e) {
     e.preventDefault();
     if (!editingCreator) return;
-    if (editCategories.length === 0 || editLanguages.length === 0) {
-      setBanner({
-        type: "error",
-        text: "Select at least one category and one language.",
-      });
+
+    const patch = {};
+
+    const cleanUsername = editUsername.trim().replace(/^@/, "").toLowerCase();
+    if (cleanUsername !== (editingCreator.username || "").toLowerCase()) {
+      if (!cleanUsername) {
+        setBanner({ type: "error", text: "Username cannot be empty." });
+        return;
+      }
+      patch.username = cleanUsername;
+    }
+
+    const nextProfileUrl = editProfileUrl.trim();
+    if (nextProfileUrl !== (editingCreator.profileUrl || "").trim()) {
+      if (!nextProfileUrl) {
+        setBanner({ type: "error", text: "Profile link cannot be empty." });
+        return;
+      }
+      patch.profileUrl = nextProfileUrl;
+    }
+
+    const nextEmail = editEmail.trim() || null;
+    if (nextEmail !== (editingCreator.email || null)) {
+      patch.email = nextEmail;
+    }
+
+    const nextPhone = editPhone.trim() || null;
+    if (nextPhone !== (editingCreator.phone || null)) {
+      patch.phone = nextPhone;
+    }
+
+    if (!arraysEqual(editCategories, editingCreator.categories || [])) {
+      patch.categories = editCategories;
+    }
+
+    if (!arraysEqual(editLanguages, editingCreator.languages || [])) {
+      patch.languages = editLanguages;
+    }
+
+    const initialTiers =
+      editingCreator.tiers || (editingCreator.tier ? [editingCreator.tier] : []);
+    if (!arraysEqual(editTiers, initialTiers)) {
+      patch.tiers = editTiers;
+    }
+
+    if (!arraysEqual(editRegions, editingCreator.regions || [])) {
+      patch.regions = editRegions;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      setEditingCreator(null);
       return;
     }
 
@@ -1346,14 +1454,7 @@ export default function App() {
       const res = await authFetch(`/api/creators/${editingCreator._id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: editEmail.trim() || null,
-          phone: editPhone.trim() || null,
-          categories: editCategories,
-          languages: editLanguages,
-          tiers: editTiers,
-          regions: editRegions,
-        }),
+        body: JSON.stringify(patch),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1405,6 +1506,27 @@ export default function App() {
     }
     return creator.tier ? [creator.tier] : ["micro"];
   }
+
+  const visibleCreatorsOnCreatorsPage = useMemo(() => {
+    const raw = creatorsPageSearch.trim().toLowerCase();
+    if (!raw) return creators;
+    const token = normalizeSearchToken(raw);
+
+    return creators.filter((c) => {
+      const name = String(c.fullName || "").toLowerCase();
+      const handle = String(c.username || "").toLowerCase();
+      const profile = String(c.profileUrl || "").toLowerCase();
+      return (
+        name.includes(raw) ||
+        handle.includes(raw) ||
+        profile.includes(raw) ||
+        (token &&
+          (name.includes(token) ||
+            handle.includes(token) ||
+            profile.includes(token)))
+      );
+    });
+  }, [creators, creatorsPageSearch]);
 
   const filteredCategories = useMemo(() => {
     const q = categoryTableFilter.trim().toLowerCase();
@@ -2676,8 +2798,6 @@ export default function App() {
               <input
                 type="date"
                 className="vx-input"
-                                placeholder="Search by product name..."
-
                 title="Filter by exact date"
                 value={execDateFilter}
                 onChange={(e) => setExecDateFilter(e.target.value)}
@@ -3196,13 +3316,37 @@ export default function App() {
                 </button>
               </div>
 
-              <span className="vx-count-pill">{creators.length} creators</span>
+              <span className="vx-count-pill">
+                {creatorsPageSearch.trim()
+                  ? `${visibleCreatorsOnCreatorsPage.length} of ${creators.length} creators`
+                  : `${creators.length} creators`}
+              </span>
+            </div>
+
+            <div className="vx-table-toolbar">
+              <input
+                type="text"
+                className="vx-input vx-grow"
+                placeholder="Search by name, @handle, Instagram or YouTube link..."
+                value={creatorsPageSearch}
+                onChange={(e) => setCreatorsPageSearch(e.target.value)}
+              />
+              {creatorsPageSearch.trim() && (
+                <button
+                  type="button"
+                  className="vx-btn vx-btn-ghost vx-btn-sm"
+                  onClick={() => setCreatorsPageSearch("")}
+                >
+                  Clear
+                </button>
+              )}
             </div>
 
             <div className="vx-sheet-wrap">
               <table className="vx-sheet-table">
                 <thead>
                   <tr>
+                    <th className="col-idx">#</th>
                     <th>Creator</th>
                     <th>Followers</th>
                     <th>Tiers</th>
@@ -3216,22 +3360,25 @@ export default function App() {
                 <tbody>
                   {loadingCreators ? (
                     <tr>
-                      <td colSpan={8} className="vx-td-empty">
+                      <td colSpan={9} className="vx-td-empty">
                         Loading...
                       </td>
                     </tr>
-                  ) : creators.length === 0 ? (
+                  ) : visibleCreatorsOnCreatorsPage.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="vx-td-empty">
-                        No creators in roster yet
+                      <td colSpan={9} className="vx-td-empty">
+                        {creatorsPageSearch.trim()
+                          ? "No creators match your search"
+                          : "No creators in roster yet"}
                       </td>
                     </tr>
                   ) : (
-                    creators.map((c) => {
+                    visibleCreatorsOnCreatorsPage.map((c, idx) => {
                       const tiers = getCreatorTiers(c);
                       const contactStr = formatContactDisplay(c);
                       return (
                         <tr key={c._id}>
+                          <td className="col-idx">{idx + 1}</td>
                           <td>
                             <div className="vx-cell-creator">
                               {c.profilePicUrl ? (
@@ -3315,7 +3462,7 @@ export default function App() {
               <input
                 type="text"
                 className="vx-input"
-                placeholder="Search name, @handle, niche, language, region..."
+                placeholder="Search name, @handle, link, niche, language, region..."
                 value={filterSearch}
                 onChange={(e) => setFilterSearch(e.target.value)}
               />
@@ -3631,7 +3778,7 @@ export default function App() {
         >
           <div className="vx-modal" onClick={(e) => e.stopPropagation()}>
             <div className="vx-modal-head">
-              <h3>@{editingCreator.username}</h3>
+              <h3>Edit Creator</h3>
               <button
                 type="button"
                 className="vx-banner-x"
@@ -3642,6 +3789,27 @@ export default function App() {
             </div>
 
             <form onSubmit={handleSaveEdit} className="vx-modal-form">
+              <div className="vx-field">
+                <label className="vx-label">Username (@handle)</label>
+                <input
+                  type="text"
+                  className="vx-input"
+                  value={editUsername}
+                  onChange={(e) => handleEditUsernameChange(e.target.value)}
+                />
+              </div>
+
+              <div className="vx-field">
+                <label className="vx-label">Profile Link</label>
+                <input
+                  type="text"
+                  className="vx-input"
+                  placeholder="https://www.instagram.com/username/ or YouTube URL"
+                  value={editProfileUrl}
+                  onChange={(e) => setEditProfileUrl(e.target.value)}
+                />
+              </div>
+
               <div className="vx-field">
                 <label className="vx-label">Email</label>
                 <input

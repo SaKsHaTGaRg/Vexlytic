@@ -14,7 +14,7 @@ import {
 } from "../services/emailService.js";
 
 const router = express.Router();
-const SESSION_TTL_SECONDS = 60 * 60 * 24;
+const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");

@@ -111,6 +111,47 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function extractSearchHandle(rawQuery) {
+  const trimmed = String(rawQuery || "").trim();
+  if (!trimmed) return "";
+  const withoutQuery = trimmed.split("?")[0];
+
+  const igMatch = withoutQuery.match(/instagram\.com\/(?:_u\/)?([^/?#]+)/i);
+  if (igMatch) {
+    return igMatch[1].replace(/^@/, "").trim().toLowerCase();
+  }
+
+  const ytMatch = withoutQuery.match(/youtube\.com\/(?:@|c\/|channel\/|user\/)?([^/?#]+)/i);
+  if (ytMatch) {
+    return ytMatch[1].replace(/^@/, "").trim().toLowerCase();
+  }
+
+  return trimmed.replace(/^@/, "").trim().toLowerCase();
+}
+
+function normalizeEditableUsername(rawUsername) {
+  const val = String(rawUsername || "").trim();
+  if (!val) return "";
+  const withoutQuery = val.split("?")[0];
+  const igMatch = withoutQuery.match(/instagram\.com\/(?:_u\/)?([^/?#]+)/i);
+  if (igMatch) {
+    return igMatch[1].replace(/^@/, "").trim().toLowerCase();
+  }
+  return withoutQuery.replace(/^@/, "").trim().toLowerCase();
+}
+
+function normalizeEditableProfileUrl(rawUrl, fallbackUsername = "") {
+  const val = String(rawUrl || "").trim();
+  if (!val) {
+    return fallbackUsername ? `https://www.instagram.com/${fallbackUsername}/` : "";
+  }
+  if (/^https?:\/\//i.test(val)) {
+    return val;
+  }
+  const cleanHandle = val.replace(/^@/, "").trim().toLowerCase();
+  return cleanHandle ? `https://www.instagram.com/${cleanHandle}/` : "";
+}
+
 function detectRegionsFromBio(bio) {
   const text = String(bio || "").toLowerCase();
   if (!text) return [];
@@ -256,7 +297,7 @@ router.post("/categories", requireAdmin, async (req, res) => {
   }
 });
 
-// POST /api/creators/refresh-stale -> Refresh creators older than staleDays (default 30 days)
+// POST /api/creators/refresh-stale
 router.post("/refresh-stale", async (req, res) => {
   try {
     const days = Math.max(1, Number(req.body?.days) || STALE_DAYS_DEFAULT);
@@ -470,17 +511,26 @@ router.get("/", async (req, res) => {
     }
 
     if (search && String(search).trim()) {
-      const q = new RegExp(escapeRegex(String(search).trim()), "i");
+      const rawQuery = String(search).trim();
+      const rawRegex = new RegExp(escapeRegex(rawQuery), "i");
+      const handleQuery = extractSearchHandle(rawQuery);
+      const handleRegex = handleQuery
+        ? new RegExp(escapeRegex(handleQuery), "i")
+        : rawRegex;
+
       filter.$or = [
-        { username: q },
-        { fullName: q },
-        { email: q },
-        { phone: q },
-        { bio: q },
-        { categories: q },
-        { languages: q },
-        { tiers: q },
-        { regions: q },
+        { username: handleRegex },
+        { username: rawRegex },
+        { fullName: rawRegex },
+        { profileUrl: handleRegex },
+        { profileUrl: rawRegex },
+        { email: rawRegex },
+        { phone: rawRegex },
+        { bio: rawRegex },
+        { categories: rawRegex },
+        { languages: rawRegex },
+        { tiers: rawRegex },
+        { regions: rawRegex },
       ];
     }
 
@@ -497,7 +547,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-// PATCH /api/creators/:id
+// PATCH /api/creators/:id -> Independent partial field updates
 router.patch("/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -505,7 +555,14 @@ router.patch("/:id", async (req, res) => {
       return res.status(400).json({ error: "Invalid creator ID." });
     }
 
+    const existingCreator = await Creator.findById(id).lean();
+    if (!existingCreator) {
+      return res.status(404).json({ error: "Creator not found." });
+    }
+
     const {
+      username,
+      profileUrl,
       categories,
       languages,
       tiers,
@@ -516,36 +573,54 @@ router.patch("/:id", async (req, res) => {
       bio,
       followersCount,
     } = req.body;
+
     const updates = {};
 
-    if (categories !== undefined) {
-      const cleanCategories = normalizeStringArray(categories);
-      if (cleanCategories.length === 0) {
-        return res
-          .status(400)
-          .json({ error: "At least one category is required." });
+    if (username !== undefined) {
+      const cleanUsername = normalizeEditableUsername(username);
+      if (!cleanUsername) {
+        return res.status(400).json({ error: "Username cannot be empty." });
       }
-      updates.categories = cleanCategories;
+
+      const duplicate = await Creator.findOne({
+        _id: { $ne: existingCreator._id },
+        username: new RegExp(`^${escapeRegex(cleanUsername)}$`, "i"),
+      }).lean();
+
+      if (duplicate) {
+        return res.status(409).json({
+          error: `Username @${cleanUsername} is already used by another creator.`,
+        });
+      }
+
+      updates.username = cleanUsername;
+      if (profileUrl === undefined) {
+        updates.profileUrl = `https://www.instagram.com/${cleanUsername}/`;
+      }
+    }
+
+    if (profileUrl !== undefined) {
+      const targetHandle = updates.username || existingCreator.username;
+      const cleanProfileUrl = normalizeEditableProfileUrl(
+        profileUrl,
+        targetHandle
+      );
+      if (!cleanProfileUrl) {
+        return res.status(400).json({ error: "Profile URL cannot be empty." });
+      }
+      updates.profileUrl = cleanProfileUrl;
+    }
+
+    if (categories !== undefined) {
+      updates.categories = normalizeStringArray(categories);
     }
 
     if (languages !== undefined) {
-      const cleanLanguages = normalizeStringArray(languages);
-      if (cleanLanguages.length === 0) {
-        return res
-          .status(400)
-          .json({ error: "At least one language is required." });
-      }
-      updates.languages = cleanLanguages;
+      updates.languages = normalizeStringArray(languages);
     }
 
     if (tiers !== undefined) {
-      const cleanTiers = normalizeTiersArray(tiers);
-      if (cleanTiers.length === 0) {
-        return res.status(400).json({
-          error: `At least one valid tier is required (${TIER_OPTIONS.join(", ")}).`,
-        });
-      }
-      updates.tiers = cleanTiers;
+      updates.tiers = normalizeTiersArray(tiers);
     }
 
     if (regions !== undefined) {
@@ -561,11 +636,17 @@ router.patch("/:id", async (req, res) => {
     }
 
     if (fullName !== undefined) {
-      updates.fullName = fullName === null ? null : String(fullName).trim();
+      updates.fullName =
+        fullName === null || String(fullName).trim() === ""
+          ? null
+          : String(fullName).trim();
     }
 
     if (bio !== undefined) {
-      updates.bio = bio === null ? null : String(bio).trim();
+      updates.bio =
+        bio === null || String(bio).trim() === ""
+          ? null
+          : String(bio).trim();
     }
 
     if (followersCount !== undefined) {
@@ -590,12 +671,13 @@ router.patch("/:id", async (req, res) => {
       { returnDocument: "after", runValidators: true }
     ).select("-rawPayload");
 
-    if (!updated) {
-      return res.status(404).json({ error: "Creator not found." });
-    }
-
     return res.status(200).json({ creator: updated });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res
+        .status(409)
+        .json({ error: "Another creator already has this username." });
+    }
     console.error("Update creator error:", err);
     return res
       .status(500)
