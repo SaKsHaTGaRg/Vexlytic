@@ -2965,22 +2965,20 @@ export default function App() {
                             <tr key={row._id}>
                               <td>
                                 <div className="vx-creator-text">
-                                  <a
-                                    href={row.creatorLink}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="vx-creator-title"
-                                  >
-                                    {row.creatorName}
-                                  </a>
-                                  <span className="vx-creator-sub">
-                                    {row.creatorHandle
-                                      ? `@${row.creatorHandle}`
-                                      : row.creatorId
-                                      ? "From DB"
-                                      : "Manual"}
-                                  </span>
-                                </div>
+                                <a
+                                  href={c.profileUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="vx-creator-title"
+                                >
+                                  {c.fullName || c.username}
+                                </a>
+                                <span className="vx-creator-sub">
+                                  {/^uc[a-z0-9_-]{20,}$/i.test(c.username || "")
+                                    ? "YouTube Channel"
+                                    : `@${c.username}`}
+                                </span>
+                              </div>
                               </td>
                               <td>{row.deliverable || "—"}</td>
                               <td className="col-bold">

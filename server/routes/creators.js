@@ -708,4 +708,148 @@ router.delete("/:id", async (req, res) => {
   }
 });
 
+function isYouTubeChannelId(val) {
+  return /^uc[a-z0-9_-]{20,}$/i.test(String(val || "").trim());
+}
+
+function extractYouTubeChannelId(rawUrl) {
+  const match = String(rawUrl || "")
+    .split("?")[0]
+    .match(/youtube\.com\/channel\/(UC[a-zA-Z0-9_-]+)/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function parseCsvRow(line) {
+  const cols = [];
+  let cur = "";
+  let quotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (quotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        quotes = !quotes;
+      }
+    } else if (ch === "," && !quotes) {
+      cols.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
+}
+
+// POST /api/creators/import-csv (body: { csvText } or { filePath })
+router.post("/import-csv", requireAdmin, async (req, res) => {
+  try {
+    let content = req.body?.csvText;
+    if (!content && req.body?.filePath) {
+      const fs = await import("fs");
+      content = fs.readFileSync(req.body.filePath, "utf8");
+    }
+    if (!content) {
+      return res.status(400).json({ error: "Provide csvText or filePath." });
+    }
+
+    const lines = content
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .split("\n")
+      .filter((l) => l.trim());
+
+    if (lines.length < 2) {
+      return res.status(400).json({ error: "CSV is empty." });
+    }
+
+    const headers = parseCsvRow(lines[0]).map((h) =>
+      h.replace(/^\uFEFF/, "").toLowerCase().trim()
+    );
+
+    let updated = 0;
+
+    for (const line of lines.slice(1)) {
+      const vals = parseCsvRow(line);
+      const row = {};
+      headers.forEach((h, idx) => {
+        row[h] = vals[idx] ?? "";
+      });
+
+      const rawName = (row["creator name"] || row["name"] || "").trim();
+      const rawUrl = (
+        row["instagram url"] ||
+        row["profile url"] ||
+        row["youtube link"] ||
+        row["url"] ||
+        ""
+      ).trim();
+
+      if (!rawUrl && !rawName) continue;
+      if (!rawName || isYouTubeChannelId(rawName)) continue;
+
+      const cleanUrl = rawUrl.split("?")[0].replace(/\/+$/, "");
+      const ytChannelId = extractYouTubeChannelId(cleanUrl);
+
+      const query = {
+        $or: [
+          ...(cleanUrl
+            ? [{ profileUrl: new RegExp(`^${escapeRegex(cleanUrl)}/?$`, "i") }]
+            : []),
+          ...(ytChannelId ? [{ username: ytChannelId }] : []),
+        ],
+      };
+
+      const setFields = {
+        fullName: rawName,
+      };
+
+      const followersNum = Number(String(row["followers"] || "").replace(/,/g, ""));
+      if (Number.isFinite(followersNum) && followersNum > 0) {
+        setFields.followersCount = roundFollowersClean(followersNum);
+      }
+
+      const rawContact = (row["contact"] || row["contact details"] || "").trim();
+      if (rawContact) {
+        const emailMatch = rawContact.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+        const phonePart = rawContact
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "")
+          .replace(/\|/g, " ")
+          .trim();
+        if (emailMatch) setFields.email = emailMatch[0].toLowerCase();
+        if (phonePart) setFields.phone = phonePart;
+      }
+
+      const addToSetFields = {};
+      const cats = normalizeStringArray((row["categories"] || row["category"] || "").split(/[\/,]/));
+      const langs = normalizeStringArray((row["languages"] || row["language"] || "").split(/[\/,]/));
+      const regs = normalizeStringArray((row["regions"] || row["region"] || "").split(/[\/,]/));
+      const tiers = normalizeTiersArray((row["tiers"] || row["tier"] || "").toLowerCase().split(/[\/,]/));
+
+      if (cats.length) addToSetFields.categories = { $each: cats };
+      if (langs.length) addToSetFields.languages = { $each: langs };
+      if (regs.length) addToSetFields.regions = { $each: regs };
+      if (tiers.length) addToSetFields.tiers = { $each: tiers };
+
+      const updateOp = { $set: setFields };
+      if (Object.keys(addToSetFields).length) {
+        updateOp.$addToSet = addToSetFields;
+      }
+
+      const result = await Creator.updateMany(query, updateOp);
+      if (result.matchedCount > 0) {
+        updated += result.matchedCount;
+      }
+    }
+
+    return res.json({ message: "Updated creator names.", matchedAndUpdated: updated });
+  } catch (err) {
+    console.error("CSV import error:", err);
+    return res.status(500).json({ error: err.message || "CSV import failed." });
+  }
+});
+
+
 export default router;
