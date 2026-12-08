@@ -778,7 +778,7 @@ router.post("/import-csv", requireAdmin, async (req, res) => {
         row[h] = vals[idx] ?? "";
       });
 
-      const rawName = (row["creator name"] || row["name"] || "").trim();
+      const rawName = (row["creator names"] || row["name"] || "").trim();
       const rawUrl = (
         row["instagram url"] ||
         row["profile url"] ||
